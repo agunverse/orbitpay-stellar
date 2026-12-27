@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OrbitPay — agent micropayment invoices on Stellar (testnet)</title>
+<style>
+  body{font-family:system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;line-height:1.5}
+  label{display:block;margin:.8rem 0 .2rem;font-weight:600}
+  input{width:100%;padding:.5rem;box-sizing:border-box}
+  button{margin:.8rem .4rem 0 0;padding:.5rem 1rem;cursor:pointer}
+  code,pre{background:#f2f2f2;padding:.15rem .35rem;word-break:break-all}
+  pre{padding:.8rem;white-space:pre-wrap}
+  .note{color:#555;font-size:.92rem}
+</style>
+</head>
+<body>
+<h1>OrbitPay</h1>
+<p>Agent micropayment invoices on Stellar testnet: create an invoice memo,
+generate a SEP-7 payment link, then verify settlement straight from Horizon.
+The memo is the receipt; the ledger is the database.</p>
+<p class="note">Testnet only. No real funds, no custody, no secrets in this page.
+QR rendering is not implemented yet — the SEP-7 link below is copyable and
+opens in SEP-7 compatible wallets.</p>
+
+<h2>1. Create invoice + SEP-7 payment link</h2>
+<label for="merchant">Merchant Stellar address (G…)</label>
+<input id="merchant" placeholder="GATAGA4GPJDT4VOERR3K4U4ZZXNVJKZ4Y24QYIVHSBY24PRI3INSPNKK">
+<label for="amount">Amount (XLM)</label>
+<input id="amount" type="number" step="0.0000001" min="0" value="1.25">
+<label for="invoice">Invoice memo (max 28 bytes)</label>
+<input id="invoice">
+<button id="genInvoice" type="button">New invoice ID</button>
+<button id="build" type="button">Build payment link</button>
+<pre id="linkOut">Payment link will appear here.</pre>
+<button id="copy" type="button">Copy link</button>
+
+<h2>2. Verify a payment on Horizon testnet</h2>
+<label for="txhash">Transaction hash</label>
+<input id="txhash" value="f6b9ce8120bee96529e4af8500e01bf3c17b151d1dcad9ddc1dd01eb63627924">
+<button id="verify" type="button">Verify</button>
+<pre id="verifyOut">Verification result will appear here.</pre>
+
+<script>
+"use strict";
+var TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
+var HORIZON_TESTNET = "https://horizon-testnet.stellar.org";
+
+function newInvoiceId(now) {
+  return "ORBIT-" + (typeof now === "number" ? now : Date.now()).toString(36).toUpperCase();
+}
+function isStellarAddress(a) {
+  return typeof a === "string" && /^G[A-Z2-7]{55}$/.test(a.trim());
+}
+function buildSep7Uri(merchant, amount, invoice) {
+  if (!isStellarAddress(merchant)) throw new Error("Invalid merchant address (expected 56-char G… address)");
+  var amt = Number(amount);
+  if (!isFinite(amt) || amt <= 0) throw new Error("Amount must be a positive number");
+  var memo = String(invoice || "").trim();
+  if (!memo) throw new Error("Invoice memo is required");
+  if (new TextEncoder().encode(memo).length > 28) throw new Error("Invoice memo exceeds 28 bytes");
+  var params = {
+    destination: merchant.trim(),
+    amount: String(amt),
+    memo: memo,
+    memo_type: "MEMO_TEXT",
+    network_passphrase: TESTNET_PASSPHRASE,
+    msg: "OrbitPay invoice " + memo
+  };
+  var q = Object.keys(params).map(function (k) {
+    return k + "=" + encodeURIComponent(params[k]);
+  }).join("&");
+  return "web+stellar:pay?" + q;
+}
+function summarizeTx(tx, ops) {
+  var payments = (ops && ops._embedded && ops._embedded.records || [])
+    .filter(function (r) { return r.type === "payment"; })
+    .map(function (r) {
+      return { from: r.from, to: r.to, amount: r.amount, asset_type: r.asset_type };
+    });
+  return {
+    hash: tx.hash, ledger: tx.ledger, created_at: tx.created_at,
+    successful: tx.successful, memo_type: tx.memo_type, memo: tx.memo,
+    payments: payments
+  };
+}
+
+if (typeof document !== "undefined") {
+  var $ = function (id) { return document.getElementById(id); };
+  $("invoice").value = newInvoiceId();
+  $("genInvoice").onclick = function () { $("invoice").value = newInvoiceId(); };
+  $("build").onclick = function () {
+    try {
+      $("linkOut").textContent = buildSep7Uri($("merchant").value, $("amount").value, $("invoice").value);
+    } catch (e) { $("linkOut").textContent = "Error: " + e.message; }
+  };
+  $("copy").onclick = function () {
+    if (navigator.clipboard) navigator.clipboard.writeText($("linkOut").textContent);
+  };
+  $("verify").onclick = function () {
+    var hash = $("txhash").value.trim().toLowerCase();
+    $("verifyOut").textContent = "Checking Horizon testnet…";
+    Promise.all([
+      fetch(HORIZON_TESTNET + "/transactions/" + hash).then(function (r) {
+        if (!r.ok) throw new Error("transaction lookup HTTP " + r.status); return r.json();
+      }),
+      fetch(HORIZON_TESTNET + "/transactions/" + hash + "/operations").then(function (r) {
+        if (!r.ok) throw new Error("operations lookup HTTP " + r.status); return r.json();
+      })
+    ]).then(function (res) {
+      $("verifyOut").textContent = JSON.stringify(summarizeTx(res[0], res[1]), null, 2);
+    }).catch(function (e) { $("verifyOut").textContent = "Error: " + e.message; });
+  };
+}
+</script>
+</body>
+</html>
